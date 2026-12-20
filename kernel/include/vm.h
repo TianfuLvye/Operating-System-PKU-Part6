@@ -40,4 +40,15 @@ pte_t*          walk(pagetable_t pagetable, uint64 va, int alloc);
 #define MAP_PRIVATE  0x1
 #define MAP_ANONYMOUS 0x2
 
+struct proc;
+struct VMA;
+
+void mmap_init(void);
+int mmap_handle_fault(struct proc*, uint64, uint64);
+int mmap_set_limit(struct proc*, int);
+int mmap_access_notify(struct proc*, uint64);
+void mmap_release_range(struct proc*, struct VMA*, uint64, uint64);
+void mmap_release_all(struct proc*);
+int mmap_clone(struct proc*, struct proc*);
+
 #endif 

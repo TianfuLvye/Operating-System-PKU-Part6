@@ -11,6 +11,20 @@
 
 #define MAX_VMA 16  // 每个进程最多16个映射区域
 
+enum mmap_page_state{
+  MMAP_RESIDENT,
+  MMAP_SWAPPED
+};
+
+struct mmap_page{
+  uint64 va;
+  enum mmap_page_state state;
+  int swap_slot;
+  uint64 load_seq;
+  uint64 access_seq;
+  struct mmap_page* next;
+};
+
 struct VMA {
   uint64 vm_start;
   uint64 vm_end;
@@ -18,6 +32,7 @@ struct VMA {
   int flags;
   uint64 vm_off;
   struct VMA *vm_next, *vm_prev;
+  struct mmap_page* pages;
 };
 
 // Saved registers for kernel context switches.
@@ -76,6 +91,12 @@ struct proc {
   char name[16];               // Process name (debugging)
   int tmask;                    // trace mask
   struct VMA head;
+  
+  // mmap 页面容量与替换统计。
+  int max_page_in_mem;
+  int mmap_resident_pages;
+  int page_swap_count;
+  uint64 mmap_seq;
 };
 
 void            reg_info(void);
@@ -103,7 +124,7 @@ int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 void            procdump(void);
 uint64          procnum(void);
 void            test_proc_init(int);
-struct VMA*     allocshare();
+struct VMA*     allocshare(void);
 void            freeshare(struct VMA *vma);
 
 #endif

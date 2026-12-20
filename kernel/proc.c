@@ -87,26 +87,12 @@ procinit(void)
     sharemem.vma[i].vm_prev = &sharemem.head;
   }
 
+  mmap_init();
+
   memset(cpus, 0, sizeof(cpus));
   #ifdef DEBUG
   printf("procinit\n");
   #endif
-}
-
-struct VMA *allocshare() 
-{
-  struct VMA *vma;
-  acquire(&sharemem.lock);
-  vma = sharemem.head.vm_next;
-  if(vma != &sharemem.head) 
-  {
-    sharemem.head.vm_next = vma->vm_next;
-    vma->vm_next->vm_prev = &sharemem.head;
-    release(&sharemem.lock);
-    return vma;
-  }
-  release(&sharemem.lock);
-  return 0;
 }
 
 void freeshare(struct VMA *vma) 
@@ -117,97 +103,6 @@ void freeshare(struct VMA *vma)
   sharemem.head.vm_next = vma;
   vma->vm_prev = &sharemem.head;
   release(&sharemem.lock);
-}
-
-int mywalk(pagetable_t old, pagetable_t new, uint64 start, uint64 end) 
-{
-  pte_t *pte;
-  uint64 pa, i;
-  uint flags;
-  char *mem;
-
-  for(i = start; i < end; i += PGSIZE){
-    if((pte = walk(old, i, 0)) == 0)
-      panic("mywalk: pte should exist");
-    if((*pte & PTE_V) == 0)
-      continue;
-    pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0)
-    {
-      kfree(mem);
-      goto err;
-    }
-  }
-  return 0;
-err:
-  vmunmap(new, start, (end-start)/PGSIZE, 1);
-  return -1;
-}
-
-void exitunmap(struct proc *p) 
-{
-  struct VMA *vma;
-  while((vma = p->head.vm_next) != &p->head) 
-  {
-    p->head.vm_next = vma->vm_next;
-    vma->vm_next->vm_prev = &p->head;
-
-    uint64 va = vma->vm_start;
-    uint64 len = vma->vm_end - vma->vm_start;
-    pte_t *pte;
-    if((va%PGSIZE) != 0 || (len%PGSIZE) != 0)
-      panic("exitunmap: not aligned");
-    for(uint64 a = va; a < va + len; a += PGSIZE)
-    {
-      if((pte = walk(p->pagetable, a, 0)) == 0)
-        panic("exitunmap: walk");
-      if((*pte & PTE_V) == 0)
-        continue;
-      if(PTE_FLAGS(*pte) == PTE_V)
-        panic("exitunmap: not a leaf");
-      uint64 pa = PTE2PA(*pte);
-      kfree((void*)pa);
-      *pte = 0;
-    }
-    vma->vm_start = va + len;
-    freeshare(vma);
-  }
-}
-
-int forkmap(struct proc *old, struct proc *new) 
-{
-  struct VMA *vma, *cnt;
-  for(vma = old->head.vm_next; vma != &old->head; vma = vma->vm_next) 
-  {
-    if((cnt = allocshare()) == 0)
-    {
-      exitunmap(new);
-      return -1;
-    }
-    if(mywalk(old->pagetable, new->pagetable, vma->vm_start, vma->vm_end) != 0)
-    {
-      exitunmap(new);
-      return -1;
-    }
-    //copy
-    cnt->vm_start = vma->vm_start;
-    cnt->vm_end = vma->vm_end;
-    cnt->prot = vma->prot;
-    cnt->flags = vma->flags;
-    cnt->vm_off = vma->vm_off;
-    struct VMA *q;
-    for (q = new->head.vm_next; q != &new->head; q = q->vm_next) 
-      if (q->vm_start < cnt->vm_start) break;
-    q->vm_prev->vm_next = cnt;
-    cnt->vm_prev = q->vm_prev;
-    cnt->vm_next = q;
-    q->vm_prev = cnt;
-  }
-  return 0;
 }
 
 // Must be called with interrupts disabled,
@@ -252,71 +147,89 @@ allocpid() {
   return pid;
 }
 
-// Look in the process table for an UNUSED proc.
-// If found, initialize state required to run in the kernel,
-// and return with p->lock held.
-// If there are no free procs, or a memory allocation fails, return 0.
-static struct proc*
+struct VMA *
+allocshare(void)
+{
+  acquire(&sharemem.lock);
+  struct VMA *v = sharemem.head.vm_next;
+  if (v == &sharemem.head) {
+    release(&sharemem.lock);
+    return 0;
+  }
+  sharemem.head.vm_next = v->vm_next;
+  v->vm_next->vm_prev = &sharemem.head;
+  release(&sharemem.lock);
+  memset(v, 0, sizeof(*v));
+  return v;
+}
+
+void
+exitunmap(struct proc *p)
+{
+  mmap_release_all(p);
+}
+
+// 成功时保持进程锁。
+static struct proc *
 allocproc(void)
 {
   struct proc *p;
-
-  for(p = proc; p < &proc[NPROC]; p++) {
+  for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
-    if(p->state == UNUSED) {
+    if (p->state == UNUSED)
       goto found;
-    } else {
-      release(&p->lock);
-    }
+    release(&p->lock);
   }
-  return NULL;
+  return 0;
 
 found:
   p->pid = allocpid();
-
-  // Allocate a trapframe page.
-  if((p->trapframe = (struct trapframe *)kalloc()) == NULL){
-    release(&p->lock);
-    return NULL;
-  }
-
-  // An empty user page table.
-  // And an identical kernel page table for this proc.
-  if ((p->pagetable = proc_pagetable(p)) == NULL ||
-      (p->kpagetable = proc_kpagetable()) == NULL) {
-    freeproc(p);
-    release(&p->lock);
-    return NULL;
-  }
-
-  p->kstack = VKSTACK;
-
+  p->sz = 0;
+  p->trapframe = 0;
+  p->pagetable = 0;
+  p->kpagetable = 0;
+  memset(&p->head, 0, sizeof(p->head));
   p->head.vm_prev = &p->head;
   p->head.vm_next = &p->head;
+  p->max_page_in_mem = -1;
+  p->mmap_resident_pages = 0;
+  p->page_swap_count = 0;
+  p->mmap_seq = 0;
+  p->tmask = 0;
 
-  // Set up new context to start executing at forkret,
-  // which returns to user space.
+  p->trapframe = kalloc();
+  if (p->trapframe == 0)
+    goto fail;
+  p->pagetable = proc_pagetable(p);
+  if (p->pagetable == 0)
+    goto fail;
+  p->kpagetable = proc_kpagetable();
+  if (p->kpagetable == 0)
+    goto fail;
+  p->kstack = VKSTACK;
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
-
   return p;
+
+fail:
+  freeproc(p);
+  release(&p->lock);
+  return 0;
 }
 
-// free a proc structure and the data hanging from it,
-// including user pages.
-// p->lock must be held.
+// 调用时持有进程锁。
 static void
 freeproc(struct proc *p)
 {
-  if(p->trapframe)
-    kfree((void*)p->trapframe);
+  mmap_release_all(p);
+  if (p->trapframe)
+    kfree(p->trapframe);
   p->trapframe = 0;
-  if (p->kpagetable) {
+  if (p->kpagetable)
     kvmfree(p->kpagetable, 1);
-  }
   p->kpagetable = 0;
-  if(p->pagetable)
+  if (p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
   p->sz = 0;
@@ -326,7 +239,70 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  p->tmask = 0;
+  p->max_page_in_mem = -1;
+  p->mmap_resident_pages = 0;
+  p->page_swap_count = 0;
+  p->mmap_seq = 0;
   p->state = UNUSED;
+}
+
+int
+growproc(int n)
+{
+  struct proc *p = myproc();
+  uint64 sz = p->sz;
+  if (n > 0) {
+    uint64 newsz = sz + (uint64)n;
+    if (newsz < sz || newsz > MAXUVA)
+      return -1;
+    for (struct VMA *v = p->head.vm_next; v != &p->head; v = v->vm_next)
+      if (PGROUNDUP(newsz) > v->vm_start)
+        return -1;
+    sz = uvmalloc(p->pagetable, p->kpagetable, sz, newsz);
+    if (sz == 0)
+      return -1;
+  } else if (n < 0) {
+    uint64 decrease = (uint64)(-(long)n);
+    if (decrease > sz)
+      return -1;
+    sz = uvmdealloc(p->pagetable, p->kpagetable, sz, sz - decrease);
+  }
+  p->sz = sz;
+  return 0;
+}
+
+int
+fork(void)
+{
+  struct proc *p = myproc();
+  struct proc *np = allocproc();
+  if (np == 0)
+    return -1;
+  if (uvmcopy(p->pagetable, np->pagetable, np->kpagetable, p->sz) < 0) {
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
+  np->sz = p->sz;
+  if (mmap_clone(p, np) < 0) {
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
+  np->parent = p;
+  np->tmask = p->tmask;
+  *np->trapframe = *p->trapframe;
+  np->trapframe->a0 = 0;
+  for (int i = 0; i < NOFILE; i++)
+    if (p->ofile[i])
+      np->ofile[i] = filedup(p->ofile[i]);
+  np->cwd = edup(p->cwd);
+  safestrcpy(np->name, p->name, sizeof(np->name));
+  int pid = np->pid;
+  np->state = RUNNABLE;
+  release(&np->lock);
+  return pid;
 }
 
 // Create a user page table for a given process,
@@ -445,76 +421,6 @@ userinit(void)
   #ifdef DEBUG
   printf("userinit\n");
   #endif
-}
-
-// Grow or shrink user memory by n bytes.
-// Return 0 on success, -1 on failure.
-int
-growproc(int n)
-{
-  uint sz;
-  struct proc *p = myproc();
-
-  sz = p->sz;
-  if(n > 0){
-    if((sz = uvmalloc(p->pagetable, p->kpagetable, sz, sz + n)) == 0) {
-      return -1;
-    }
-  } else if(n < 0){
-    sz = uvmdealloc(p->pagetable, p->kpagetable, sz, sz + n);
-  }
-  p->sz = sz;
-  return 0;
-}
-
-// Create a new process, copying the parent.
-// Sets up child kernel stack to return as if from fork() system call.
-int
-fork(void)
-{
-  int i, pid;
-  struct proc *np;
-  struct proc *p = myproc();
-
-  // Allocate process.
-  if((np = allocproc()) == NULL){
-    return -1;
-  }
-
-  // Copy user memory from parent to child.
-  if(uvmcopy(p->pagetable, np->pagetable, np->kpagetable, p->sz) < 0){
-    freeproc(np);
-    release(&np->lock);
-    return -1;
-  }
-  np->sz = p->sz;
-
-  np->parent = p;
-
-  // copy tracing mask from parent.
-  np->tmask = p->tmask;
-
-  // copy saved user registers.
-  *(np->trapframe) = *(p->trapframe);
-
-  // Cause fork to return 0 in the child.
-  np->trapframe->a0 = 0;
-
-  // increment reference counts on open file descriptors.
-  for(i = 0; i < NOFILE; i++)
-    if(p->ofile[i])
-      np->ofile[i] = filedup(p->ofile[i]);
-  np->cwd = edup(p->cwd);
-
-  safestrcpy(np->name, p->name, sizeof(p->name));
-
-  pid = np->pid;
-
-  np->state = RUNNABLE;
-
-  release(&np->lock);
-
-  return pid;
 }
 
 // Pass p's abandoned children to init.

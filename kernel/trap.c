@@ -83,42 +83,9 @@ usertrap(void)
   else if((which_dev = devintr()) != 0){
     // ok
   } 
-  else if (r_scause() == 13 || r_scause() == 15) {
-    uint64 va = r_stval();
-    struct proc *p = myproc();
-    va = PGROUNDDOWN(va);
-    struct VMA *vma;
-    for(vma = p->head.vm_next; vma != &p->head; vma = vma->vm_next)
-      if(va >= vma->vm_start && va < vma->vm_end) break;
-    if(vma==&p->head) 
-    {
-      p->killed = 1; 
-      exit(-1);
-    }
-    char *mem;
-    if((mem = kalloc()) == 0)
-    {
+  else if (r_scause() == 12 || r_scause() == 13 || r_scause() == 15) {
+    if (mmap_handle_fault(p, r_stval(), r_scause()) < 0)
       p->killed = 1;
-      exit(-1);
-    }
-    memset(mem, 0, PGSIZE);
-    uint64 pa = (uint64)mem;
-
-    int perm = PTE_U;
-    if (vma->prot & PROT_READ) perm |= PTE_R;
-    if(vma->prot & PROT_WRITE) perm |= PTE_W;
-    if(vma->prot & PROT_EXEC) perm |= PTE_X;
-    if(mappages(p->pagetable, va, PGSIZE, pa, perm) != 0)
-    {
-      kfree(mem); 
-      exit(-1);
-    }
-    if(mappages(p->kpagetable, va, PGSIZE, pa, perm & ~PTE_U) != 0)
-    {
-      vmunmap(p->pagetable, va, 1, 0);
-      kfree(mem); 
-      exit(-1);
-    }
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());

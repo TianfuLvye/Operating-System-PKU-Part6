@@ -150,6 +150,11 @@ int exec(char *path, char **argv)
   safestrcpy(p->name, last, sizeof(p->name));
     
   // Commit to the user image.
+  mmap_release_all(p);
+  p->max_page_in_mem = -1;
+  p->mmap_resident_pages = 0;
+  p->page_swap_count = 0;
+  p->mmap_seq = 0;
   oldpagetable = p->pagetable;
   oldkpagetable = p->kpagetable;
   p->pagetable = pagetable;

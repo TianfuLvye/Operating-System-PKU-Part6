@@ -122,6 +122,9 @@ extern uint64 sys_shutdown(void);
 extern uint64 sys_dup2(void);
 extern uint64 sys_mmap(void);
 extern uint64 sys_munmap(void);
+extern uint64 sys_set_max_page_in_mem(void);
+extern uint64 sys_get_swap_count(void);
+extern uint64 sys_lru_access_notify(void);
 
 static uint64 (*syscalls[])(void) = {
   [SYS_fork]        sys_fork,
@@ -154,6 +157,9 @@ static uint64 (*syscalls[])(void) = {
   [SYS_dup2]        sys_dup2,
   [SYS_mmap]        sys_mmap,
   [SYS_munmap]      sys_munmap,
+  [SYS_set_max_page_in_mem] = sys_set_max_page_in_mem,
+  [SYS_get_swap_count]     = sys_get_swap_count,
+  [SYS_lru_access_notify]  = sys_lru_access_notify,
 };
 
 static char *sysnames[] = {
@@ -187,6 +193,9 @@ static char *sysnames[] = {
   [SYS_dup2]        "dup2",
   [SYS_mmap]        "mmap",
   [SYS_munmap]      "munmap",
+  [SYS_set_max_page_in_mem] = "set_max_page_in_mem",
+  [SYS_get_swap_count]     = "get_swap_count",
+  [SYS_lru_access_notify]  = "lru_access_notify",
 };
 
 void
@@ -199,7 +208,8 @@ syscall(void)
   if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
     p->trapframe->a0 = syscalls[num]();
         // trace
-    if ((p->tmask & (1 << num)) != 0) {
+    if (num < sizeof(p->tmask) * 8 &&
+        ((unsigned)p->tmask & (1U << num)) != 0) {
       printf("pid %d: %s -> %d\n", p->pid, sysnames[num], p->trapframe->a0);
     }
   } else {

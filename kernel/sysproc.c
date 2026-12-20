@@ -10,6 +10,7 @@
 #include "include/kalloc.h"
 #include "include/string.h"
 #include "include/printf.h"
+#include "include/vm.h"
 
 extern int exec(char *path, char **argv);
 
@@ -153,4 +154,28 @@ sys_trace(void)
   }
   myproc()->tmask = mask;
   return 0;
+}
+
+uint64
+sys_set_max_page_in_mem(void)
+{
+  int n;
+  if (argint(0, &n) < 0 || n <= 0)
+    return (uint64)-1;
+  return mmap_set_limit(myproc(), n);
+}
+
+uint64
+sys_get_swap_count(void)
+{
+  return myproc()->page_swap_count;
+}
+
+uint64
+sys_lru_access_notify(void)
+{
+  uint64 addr;
+  if (argaddr(0, &addr) < 0)
+    return (uint64)-1;
+  return mmap_access_notify(myproc(), addr);
 }
